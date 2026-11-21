@@ -1,11 +1,14 @@
 name: CloudServe capstone tests
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'cloudserve-capstone/**'
+      - '.github/workflows/cloudserve-test.yml'
   pull_request:
     paths:
       - 'cloudserve-capstone/**'
+      - '.github/workflows/cloudserve-test.yml'
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -21,10 +24,21 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Tests
         run: python -m pytest tests/ -q
-      - name: Evaluation (if official datasets included)
+      - name: Unattended evaluation and audit reconciliation
         run: |
-          if [ -f data/development_tickets.json ] && [ -f data/validation_tickets.json ] && [ -f data/documentation.json ]; then
-            python -m cloudserve.evaluation --input data/validation_tickets.json --output evaluation/results
-          else
-            echo 'Official datasets absent: evaluation skipped, not marked passed.'
-          fi
+          python -m cloudserve.evaluation --input data/validation_tickets.json --output evaluation/results
+          python - <<'PY'
+          import json
+          import sqlite3
+          from pathlib import Path
+          expected = len(json.loads(Path('data/validation_tickets.json').read_text(encoding='utf-8')))
+          output = Path('evaluation/results')
+          metrics = json.loads((output / 'metrics.json').read_text(encoding='utf-8'))
+          assert metrics['volume']['tickets_processed'] == expected
+          assert len((output / 'results.jsonl').read_text(encoding='utf-8').splitlines()) == expected
+          with sqlite3.connect(output / 'decisions.sqlite3') as db:
+              for table in ('decisions', 'decision_audit'):
+                  count = db.execute(f'SELECT COUNT(*) FROM {table} WHERE run_id = ?', (metrics['run_id'],)).fetchone()[0]
+                  assert count == expected, (table, count, expected)
+          assert not (output / 'errors.jsonl').read_text(encoding='utf-8').strip()
+          PY

@@ -414,6 +414,7 @@ class CloudServeEngine:
                 except Exception as exc:
                     output['reason'] = 'Safe escalation on model or evidence failure: ' + type(exc).__name__
                     output['guardrails'] = ['generation_failure']
+                    output['failure'] = {'stage': 'generation', 'error_type': type(exc).__name__}
             if output['route'] == 'escalate':
                 output['escalation_summary'] = (f"{redact_before_provider(ticket['subject']) or '(No subject)'}: "
                     f"{redact_before_provider(ticket['body'])[:260]} | intent={output['intent']}, urgency={output['urgency']}; "
@@ -421,6 +422,7 @@ class CloudServeEngine:
         except Exception as exc:
             output['reason'] = 'System fallback: ' + type(exc).__name__
             output['guardrails'].append('processing_failure')
+            output['failure'] = {'stage': 'processing', 'error_type': type(exc).__name__}
             output['escalation_summary'] = 'Ticket requires human review after processing error.'
         output['latency_ms'] = round((time.perf_counter() - start) * 1000, 3)
         guards = output['guardrails']

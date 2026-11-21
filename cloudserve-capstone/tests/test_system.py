@@ -94,6 +94,39 @@ def test_a7_operator_pause_and_monitoring(tmp_path, engine, monkeypatch):
     assert late_pause['answer'] is None
 
 
+def test_demo_and_safe_operational_error_log(tmp_path, engine, monkeypatch):
+    from cloudserve import api, core
+
+    log_path = tmp_path / 'api-errors.jsonl'
+    monkeypatch.setattr(api, 'engine', lambda: engine)
+    monkeypatch.setattr(api, 'AUDIT_PATH', tmp_path / 'decisions.sqlite3')
+    monkeypatch.setattr(api, 'PAUSE_FILE', tmp_path / 'no-pause')
+    monkeypatch.setattr(api, 'ERROR_PATH', log_path)
+    monkeypatch.setattr(engine, 'model_enabled', True)
+
+    def provider_failure(*args):
+        raise TimeoutError('private exception payload')
+
+    monkeypatch.setattr(core, '_openai_selected', provider_failure)
+    ticket = {'ticket_id': 'PRIVATE-TICKET-ID', 'channel': 'chat',
+              'subject': 'HTTP 429 Too Many Requests API rate limit exceeded',
+              'body': 'Requests exceed rate limit, please explain quota and backoff.'}
+    with TestClient(api.app) as client:
+        page = client.get('/')
+        assert page.status_code == 200 and 'Evaluate ticket' in page.text
+        assert client.post('/tickets', json={'body': {}}).status_code == 422
+        response = client.post('/tickets', json=ticket)
+        assert response.status_code == 200
+        decision = response.json()
+        assert decision['route'] == 'escalate' and decision['answer'] is None
+    raw = log_path.read_text(encoding='utf-8')
+    entries = [json.loads(line) for line in raw.splitlines()]
+    assert [entry['stage'] for entry in entries] == ['request', 'generation']
+    assert entries[1]['error_type'] == 'TimeoutError'
+    assert entries[1]['decision_id'] == decision['audit']['decision_id']
+    assert 'private exception payload' not in raw and ticket['ticket_id'] not in raw
+
+
 def test_a7_unsupported_claim_blocked(engine):
     kb = engine.kb
     doc = next(iter(kb.documents))

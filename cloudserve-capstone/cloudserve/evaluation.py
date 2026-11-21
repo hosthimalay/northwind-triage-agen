@@ -159,7 +159,8 @@ def run_evaluation(input_path, output_path, *, use_openai=False,
     store = DecisionStore(output / 'decisions.sqlite3')
     results = []
     seen = set()
-    with (output / 'results.jsonl').open('w', encoding='utf-8') as fh:
+    with (output / 'results.jsonl').open('w', encoding='utf-8') as fh, \
+            (output / 'errors.jsonl').open('w', encoding='utf-8') as errors:
         for i, ticket in enumerate(tickets):
             result = engine.process(ticket, i)
             # Generate deterministic unique IDs for duplicate or missing IDs; never discard a ticket.
@@ -173,6 +174,9 @@ def run_evaluation(input_path, output_path, *, use_openai=False,
             store.save(run_id, result)
             results.append(result)
             fh.write(json.dumps(result, ensure_ascii=False) + '\n')
+            if 'failure' in result:
+                errors.write(json.dumps({'row': i + 1, 'decision_id': result['audit']['decision_id'],
+                                         'timestamp': result['audit']['timestamp'], **result['failure']}) + '\n')
     metrics = build_metrics(tickets, results, store.count(run_id), run_id)
     store.close()
     (output / 'metrics.json').write_text(json.dumps(metrics, indent=2, ensure_ascii=False), encoding='utf-8')

@@ -8,7 +8,7 @@
 
 5:00–7:00 — Diagram the six-stage pipeline, show `core.py`, demonstrate that routing and guardrails are enforced in Python rather than a prompt.
 
-7:00–9:00 — Launch `python -m uvicorn cloudserve.api:app --port 8000` and open `/docs`. Send a normal API rate-limit question from `chat` and follow its real `DOC-API-001` citations. Do not claim a live OpenAI call unless `USE_OPENAI` actually enabled and a real call succeeded.
+7:00–9:00 — Launch `python -m uvicorn cloudserve.api:app --port 8000` and open the ticket form at `/`. Select **Rate limit**, click **Evaluate ticket**, and follow the real `DOC-API-001` citations. Show the evidence selection label to identify whether the draft used a live provider.
 
 9:00–11:00 — Send a suspected compromise ticket. Show `escalate`, policy reason and no sent answer. Also run an unsupported refund commitment through `validate_answer` or automated test to show an actual block.
 

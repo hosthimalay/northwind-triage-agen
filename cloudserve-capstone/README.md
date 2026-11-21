@@ -1,6 +1,6 @@
 # CloudServe Solutions — FDE Capstone
 
-**Status (2026-11-21)** — 25 tests pass and the 80-ticket offline run reconciles to 80 audit records. Local monitoring and an operator pause are available. See the submission status for verified evidence and open items.
+**Status (2026-11-21)** — A ticket form, operational error logs, monitoring and an operator pause are available. See the assessment command and evidence below.
 
 ## What is implemented
 
@@ -21,7 +21,11 @@ python -m cloudserve.evaluation --input data/validation_tickets.json --output ev
 python -m uvicorn cloudserve.api:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000/docs` for the API demonstration. The evaluation command creates `results.jsonl`, `decisions.sqlite3` and `metrics.json`. The SQLite `decisions` table has one row per input for the run, and `decision_audit` holds the corresponding governance record. It can accept a hidden evaluation path; never hardcode ticket counts or labels.
+Open `http://127.0.0.1:8000/` for the ticket form. Load a rate-limit, missing-context, or compromise example, choose a channel, and click **Evaluate ticket**. API documentation remains at `/docs`.
+
+The assessment command accepts arbitrary input and output paths. It needs no browser, API key, running service, or cloud account. The output folder contains `results.jsonl`, `decisions.sqlite3`, `metrics.json`, and `errors.jsonl`. A successful run with zero operational failures leaves `errors.jsonl` empty. The SQLite `decisions` table has one row per input, and `decision_audit` holds the corresponding governance record.
+
+The live API writes decisions to `storage/api_decisions.sqlite3` and operational failures to `storage/api_errors.jsonl` and the server terminal. Error entries include stage, error class, timestamp and decision ID when available. They omit ticket content and provider exception messages. Expected escalations and policy blocks remain in the decision audit.
 
 **Data:** The official capstone `development_tickets.json`, `validation_tickets.json` and `documentation.json` must be in `data/`. They are included on this branch and are equal to the original assignment data after parsing. The validation labels are read only for metrics.
 
@@ -103,7 +107,7 @@ Run `python -m evaluation.grouped_audit` to inspect duplicate texts across split
 
 ## GitHub Actions
 
-When this project is placed inside the existing Northwind repository as `cloudserve-capstone/`, copy `.github/workflows/cloudserve-test.yml` to the **repository root** `.github/workflows/` so GitHub Actions recognises it. The CI job skips evaluation when official datasets have not been uploaded and explicitly prints that the run was skipped; it must not be represented as a passed assessment run.
+The repository-root workflow `.github/workflows/cloudserve-test.yml` runs on a fresh Ubuntu runner. It installs the pinned dependencies, runs the test suite, executes the validation command, and checks that every input generated both an output and a persisted audit entry. The evaluator accepts any supplied input path and length; the supplied validation file is the CI fixture.
 
 ## 2026-11-16 offline engineering revision
 
