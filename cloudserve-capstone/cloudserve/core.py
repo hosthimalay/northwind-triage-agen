@@ -390,15 +390,13 @@ class CloudServeEngine:
                 output['reason'] = 'No sufficiently relevant verified knowledge-base article.'
             else:
                 try:
+                    selected = _openai_selected(found, ticket) if self.model_enabled else None
+                    answer, citations = _evidence_answer(found, selected)
                     if self.model_enabled:
-                        # No key or provider timeout must fail closed; no fabricated answer.
-                        selected = _openai_selected(found, ticket)
-                        answer, citations = _evidence_answer(found, selected)
                         output['generator'] = ('openrouter_evidence_selection'
                                                if os.getenv('OPENROUTER_API_KEY', '').strip()
                                                else 'openai_evidence_selection')
                     else:
-                        answer, citations = _evidence_answer(found)
                         output['generator'] = 'deterministic_extract'
                     guards = validate_answer(answer, citations, self.kb)
                     validated = True
