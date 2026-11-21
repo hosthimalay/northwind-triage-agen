@@ -1,0 +1,3 @@
+-r requirements.txt
+# Optional SDK for OpenRouter or direct OpenAI evidence selection.
+openai==2.54.0

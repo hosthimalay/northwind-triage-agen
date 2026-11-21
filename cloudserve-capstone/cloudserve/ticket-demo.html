@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudServe · Ticket triage</title>
+<style>
+:root{color-scheme:light;--ink:#172e31;--muted:#4e6568;--line:#cbd9d5;--paper:#f5f7f2;--white:#fff;--green:#115e4c;--wash:#e6f4ec}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{background:#123a37;color:#fff}
+.bar,main{max-width:1180px;margin:auto;padding-inline:clamp(18px,4vw,48px)}
+.bar{min-height:62px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{font-size:1.04rem;font-weight:750;letter-spacing:.015em}
+nav{display:flex;gap:18px;font-size:.88rem}nav a{color:#d7ede4;text-underline-offset:4px}
+main{padding-block:32px 50px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(2rem,4vw,3rem);line-height:1.12;letter-spacing:-.05em}
+.intro{color:var(--muted);margin:7px 0 24px}
+.workspace{display:grid;grid-template-columns: minmax(0,.95fr) minmax(0,1.05fr);gap:20px;align-items:start}
+.panel{padding:clamp(17px,3vw,26px);background:var(--white);border:1px solid var(--line);border-radius:16px;min-width:0}
+.panel h2{font-size:1.25rem;letter-spacing:-.025em}
+.examples{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0 18px}
+button,input,textarea,select{font:inherit}
+button{cursor:pointer}button:disabled{opacity:.65;cursor:wait}
+.samples{border:1px solid var(--line);border-radius:7px;background:#f4f8f5;color:var(--ink);padding:5px 9px;font-size:.85rem}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-weight:650;font-size:.88rem;margin-bottom:12px}
+input,textarea,select{display:block;width:100%;margin-top:5px;padding:8px 10px;border:1px solid #9db3ac;border-radius:7px;background:#fff;color:var(--ink)}
+textarea{resize:vertical;min-height:140px}
+:focus-visible{outline:3px solid #4e967d;outline-offset:3px}
+.submit{background:var(--green);border:0;border-radius:8px;padding:10px 16px;color:#fff;font-weight:720}
+.empty{margin-top:16px;padding:21px 16px;border:1px dashed #9fb6aa;border-radius:9px;color:var(--muted)}
+.status{display:inline-block;margin:12px 0;padding:4px 10px;border-radius:6px;color:var(--green);background:var(--wash);font-weight:750}
+.status[data-route=escalate]{color:#733817;background:#fbeada}
+.status[data-route=error]{color:#842d36;background:#fbe7e9}
+.reason{color:var(--muted);overflow-wrap:anywhere}
+.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:15px 0}
+.fact{padding:8px 10px;border-radius:7px;background:#f3f6f3;overflow-wrap:anywhere}
+.fact span{display:block;font-size:.78rem;color:var(--muted)}
+.result-body{white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0}
+details{border-top:1px solid var(--line);padding-top:10px;margin-top:12px}
+summary{cursor:pointer;font-weight:650}
+ul{padding-left:20px;margin-block:8px 0}li{margin-block:5px;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f3;border-radius:7px;padding:10px;font-size:.82rem}
+[hidden]{display:none!important}
+@media (max-width:740px){.workspace{grid-template-columns:1fr}main{padding-top:22px}}
+</style>
+</head>
+<body>
+<header><div class="bar"><span class="brand">CloudServe</span><nav aria-label="Tools"><a href="/docs">API docs</a><a href="/metrics/" target="_blank" rel="noopener">Metrics</a></nav></div></header>
+<main>
+<h1>Support ticket triage</h1>
+<p class="intro">Submit a synthetic ticket and see the decision, supporting passages, and audit ID.</p>
+<div class="workspace">
+<section class="panel" aria-labelledby="input-heading">
+<h2 id="input-heading">Ticket details</h2>
+<div class="examples" aria-label="Load an example">
+<button type="button" class="samples" data-example="routine">Rate limit</button>
+<button type="button" class="samples" data-example="unclear">Needs more context</button>
+<button type="button" class="samples" data-example="risk">Suspected compromise</button>
+</div>
+<form id="ticket-form">
+<div class="fields">
+<label>Ticket ID<input name="ticket_id" maxlength="128" required></label>
+<label>Channel<select name="channel" required><option value="chat">Live chat</option><option value="email">Email</option><option value="docs_comment">Documentation comment</option><option value="forum">Community forum</option></select></label>
+</div>
+<label>Subject<input name="subject" maxlength="300" required></label>
+<label>Message<textarea name="body" maxlength="4000" required></textarea></label>
+<button class="submit" id="submit-ticket" type="submit">Evaluate ticket</button>
+</form>
+</section>
+<section class="panel" aria-labelledby="result-heading" id="result-panel" aria-live="polite">
+<h2 id="result-heading">Decision</h2>
+<p class="empty" id="pending">Evaluate a ticket to see its draft or escalation.</p>
+<div id="result" hidden>
+<span class="status" id="status"></span>
+<p class="reason" id="reason"></p>
+<div class="facts" id="facts">
+<div class="fact"><span>Intent</span><strong id="intent"></strong></div>
+<div class="fact"><span>Urgency · advisory</span><strong id="urgency"></strong></div>
+<div class="fact"><span>Evidence selection</span><strong id="generator"></strong></div>
+<div class="fact"><span>Processing time</span><strong id="latency"></strong></div>
+</div>
+<h3 id="answer-heading">Draft or escalation</h3>
+<p class="result-body" id="answer"></p>
+<details id="sources-details"><summary id="sources-label">Sources</summary><ul id="sources"></ul></details>
+<details id="guards-details"><summary>Guardrails</summary><ul id="guards"></ul></details>
+<details id="audit-details"><summary>Audit record</summary><pre id="audit"></pre></details>
+</div>
+</section>
+</div>
+<details>
+<summary>How CloudServe handles a ticket</summary>
+<ol>
+<li>Normalise an email, chat, documentation comment or forum ticket.</li>
+<li>Classify its intent and estimate urgency.</li>
+<li>Find relevant articles in the approved knowledge base.</li>
+<li>Apply the routing thresholds and safety checks.</li>
+<li>Prepare a suggested reply using verified evidence, or write a handoff for a support agent.</li>
+<li>Check the draft and save the decision and its reason in the audit log.</li>
+</ol>
+</details>
+</main>
+<script>
+const samples = {
+  routine: {ticket_id:"DEMO-RATE-LIMIT", channel:"chat", subject:"HTTP 429 Too Many Requests API rate limit exceeded", body:"Requests exceed rate limit, please explain quota and backoff."},
+  unclear: {ticket_id:"DEMO-CONTEXT", channel:"forum", subject:"Getting started", body:"Could you point me at the right starting place? I have created an account but the console has more in it than I expected."},
+  risk: {ticket_id:"DEMO-COMPROMISE", channel:"email", subject:"Suspected account compromise", body:"Our production API key has been stolen; we suspect a compromise."}
+};
+const byId = id => document.getElementById(id);
+const form = byId("ticket-form");
+const submit = byId("submit-ticket");
+const pending = byId("pending");
+const result = byId("result");
+const sections = ["facts","answer-heading","answer","sources-details","guards-details","audit-details"];
+function load(name) {
+  for (const [key, value] of Object.entries(samples[name])) form.elements[key].value = value;
+}
+function list(id, items) {
+  byId(id).replaceChildren(...items.map(value => {
+    const item = document.createElement("li"); item.textContent = value; return item;
+  }));
+}
+function status(label, route) {
+  byId("status").textContent = label;
+  byId("status").dataset.route = route;
+}
+const names = {deterministic_extract:"Local excerpts", openrouter_evidence_selection:"OpenRouter · live API", openai_evidence_selection:"OpenAI · live API", none:"No draft generated"};
+document.querySelectorAll("[data-example]").forEach(button => button.addEventListener("click", () => load(button.dataset.example)));
+load("routine");
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  submit.disabled = true;
+  submit.textContent = "Evaluating…";
+  result.hidden = true;
+  pending.hidden = false;
+  pending.textContent = "Evaluating the ticket. A live model call can take several seconds.";
+  try {
+    const response = await fetch("/tickets", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Check the ticket fields and try again.");
+    const drafted = data.route === "auto_respond";
+    status(drafted ? "Draft ready" : "Escalate to a person", data.route);
+    byId("reason").textContent = data.reason;
+    sections.forEach(id => byId(id).hidden = false);
+    byId("intent").textContent = data.intent.replaceAll("_"," ") + " · " + Math.round(data.intent_confidence*100) + "%";
+    byId("urgency").textContent = data.urgency + " · " + Math.round(data.urgency_confidence*100) + "%";
+    byId("generator").textContent = names[data.generator] || data.generator;
+    byId("latency").textContent = data.latency_ms < 1000 ? Math.round(data.latency_ms) + " ms" : (data.latency_ms/1000).toFixed(1) + " s";
+    byId("answer-heading").textContent = drafted ? "Suggested reply" : "Escalation summary";
+    byId("answer").textContent = drafted ? data.answer : data.escalation_summary;
+    const evidence = drafted ? data.citations : data.sources;
+    byId("sources-label").textContent = (drafted ? "Citations" : "Retrieved sources") + " (" + evidence.length + ")";
+    byId("sources-details").open = drafted && evidence.length > 0;
+    byId("sources-details").hidden = !evidence.length;
+    list("sources", evidence.map(source => source.doc_id + " · " + source.title + (source.excerpt ? " — " + source.excerpt : "")));
+    list("guards", data.guardrails);
+    byId("guards-details").hidden = !data.guardrails.length;
+    byId("guards-details").open = data.guardrails.length > 0;
+    byId("audit").textContent = "Decision ID: " + data.audit.decision_id + "\n" + JSON.stringify(data.audit, null, 2);
+    byId("audit-details").open = false;
+  } catch (error) {
+    status("Ticket could not be evaluated", "error");
+    byId("reason").textContent = error.message || "Check that CloudServe is running and try again.";
+    sections.forEach(id => byId(id).hidden = true);
+  } finally {
+    pending.hidden = true;
+    result.hidden = false;
+    submit.disabled = false;
+    submit.textContent = "Evaluate ticket";
+  }
+});
+</script>
+</body>
+</html>
