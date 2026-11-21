@@ -6,7 +6,7 @@
 
 **ADR-003 Classification** — TF-IDF + logistic regression, with intent/urgency scores and alternatives, because 500 labelled development tickets are supplied. Alternative: training a PyTorch network or one-shot LLM classification; rejected for the baseline due limited data, cost and opacity. Grouped dev holdout: 87.0% intent, 48.1% urgency; consequently do NOT auto-prioritise by urgency.
 
-**ADR-004 Retrieval** — Article-level TF-IDF for 29 small articles with real doc identifiers. Alternative: Chroma/vector server + MiniLM embeddings; deferred until a controlled measured improvement, because a dedicated vector service adds setup. Validation top-3 expected doc hit: 83.0%, below aspirational 90%; this is an explicit weakness.
+**ADR-004 Retrieval** — The assessment setup uses local Chroma with all-MiniLM-L6-v2 embeddings and cosine similarity. Keep the 29 complete articles and their source IDs so citations can be validated against verbatim text. On validation, top-three reference hits improved from 49/53 for the TF-IDF baseline to 53/53. The lexical option supports the baseline comparison and environments without a compatible Chroma wheel.
 
 **ADR-005 Routing** — Hard block prohibited intents and compromise/financial/legal patterns before checking classifier score and document similarity. Alternative: model-chosen route; rejected because unsafe outcomes cannot be argued away by generative text. Prototype thresholds: classifier .10, retrieval .12; NOT statistically calibrated production values.
 

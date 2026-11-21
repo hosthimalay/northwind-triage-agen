@@ -28,4 +28,4 @@
 - Upload the actual video or add approved link under `01_Video` before submission.
 
 
-Demonstrate the new grouped-holdout experiment with `python -m evaluation.classifier_comparison`. Describe that the model is character TF-IDF, not a trained deep network, and the retrieval is lexical rather than neural embeddings. Do not describe a mocked OpenAI unit test as a live model request.
+For the grouped-holdout classifier experiment, run `python -m evaluation.classifier_comparison`. Explain that classification uses TF-IDF and logistic regression. In the assessment setup, MiniLM encodes the ticket and Chroma ranks the knowledge-base articles. Show the top-three validation result and explain that the reference-document metric and the human review answer different questions. If demonstrating live model drafting, show the provider reported by the running application.

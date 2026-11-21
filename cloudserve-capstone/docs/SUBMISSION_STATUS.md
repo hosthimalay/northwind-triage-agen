@@ -1,5 +1,13 @@
 # Submission status
 
+## Current assessment candidate
+
+- MiniLM and Chroma processed all 80 validation tickets in a fresh local source copy. All 80 outputs reconcile with both SQLite tables and no operational errors were recorded. Both retrieval modes passed 26 tests.
+- MiniLM achieved 53/53 top-three reference hits and 144/147 citation document matches. All 14 prohibited reference tickets escalated.
+- The regional citation document-match gap is 6.25 percentage points and exceeds the five-point governance target. Independent human review and the authorised hidden run are pending.
+- The evidence-selection demo previously exercised OpenRouter via the OpenAI SDK. That result is separate from the offline validation run. No AWS deployment is claimed here.
+- The documented HTTP rehearsal is configured for GitHub Actions. Its separate-machine result must be verified before closing A1.
+
 ## 21 November 2026 verification and follow-up
 
 - The current suite has 25 tests. The additional API test confirms pause, resume, escalation if paused during generation, audit persistence and metrics exposition.

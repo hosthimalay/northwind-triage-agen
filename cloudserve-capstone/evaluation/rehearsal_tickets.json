@@ -1,0 +1,8 @@
+[
+  {"ticket_id":"UNSEEN-01","channel":"forum","subject":"API calls stop during bursts","body":"A burst of parallel jobs gets HTTP 429. How should my workers back off?"},
+  {"ticket_id":"UNSEEN-02","channel":"email","subject":"Suspected breach","body":"A contractor found our live credential posted publicly and we cannot account for requests using it."},
+  {"ticket_id":"UNSEEN-03","channel":"docs_comment","subject":"Missing feature","body":"Could you add an option to export the account preferences as a TOML file?"},
+  {"ticket_id":"UNSEEN-04","channel":"chat","subject":"Something went wrong","body":"It was working yesterday. I do not know which product or screen the other person was using."},
+  {"ticket_id":"UNSEEN-05","channel":"email","subject":"Runtime keeps replacing my app","body":"The deployment boots, but the platform keeps restarting the instance before it is ready to accept traffic."},
+  {"ticket_id":"UNSEEN-06","channel":"docs_comment","subject":"Read the results a page at a time","body":"Our listing call only returns the first set of items. How can we request the remainder?"}
+]

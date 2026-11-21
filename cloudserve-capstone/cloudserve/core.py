@@ -17,13 +17,16 @@ from dataclasses import asdict, dataclass
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict
 from functools import lru_cache
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline, FeatureUnion
 from sklearn.metrics.pairwise import cosine_similarity
+from langchain_core.runnables import RunnableLambda
+from langgraph.graph import END, START, StateGraph
+from langsmith import tracing_context
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'data'
@@ -64,7 +67,7 @@ class Passage:
 
 
 class KnowledgeBase:
-    """Version-one index: article-level TF-IDF vectors; no expensive vector server.
+    """Local article retrieval with a development-only ranking prior.
 
     Article-level passages deliberately preserve numbered resolution sequences.
     A precomputed rank is local and is never represented as a calibrated probability.
@@ -76,16 +79,33 @@ class KnowledgeBase:
         self.documents = {d['doc_id']: d for d in documents}
         self.passages = [Passage(d['doc_id'], d['title'], d['content'], 0.0) for d in documents]
         searchable = [f"{d['title']} {d['title']} {d['category']} {d['content']}" for d in documents]
-        # Development-only grouped holdout comparison: a combined word + character
-        # index retrieved relevant documentation slightly more reliably than word-only.
-        # This is a local sparse index, not a neural embedding or Chroma service.
-        self.vectorizer = FeatureUnion([
-            ('word', TfidfVectorizer(ngram_range=(1, 2), min_df=1,
-                                      sublinear_tf=True, stop_words='english')),
-            ('character', TfidfVectorizer(analyzer='char_wb', ngram_range=(3, 5),
-                                           min_df=1, sublinear_tf=True)),
-        ])
-        self.matrix = self.vectorizer.fit_transform(searchable)
+        self.backend = os.getenv('CLOUDSERVE_RETRIEVAL', 'lexical')
+        if self.backend == 'minilm':
+            from chromadb import EphemeralClient
+            from chromadb.config import Settings
+            from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
+
+            embedding = ONNXMiniLM_L6_V2()
+            if cache_path := os.getenv('CLOUDSERVE_MINILM_CACHE'):
+                embedding.DOWNLOAD_PATH = Path(cache_path)
+            self.collection = EphemeralClient(Settings(anonymized_telemetry=False)).create_collection(
+                name=f'cloudserve-{uuid.uuid4().hex}',
+                embedding_function=embedding,
+                configuration={'hnsw': {'space': 'cosine'}},
+            )
+            # Keep each original article for evidence validation. The searchable
+            # text includes its title and category, as in the lexical baseline.
+            self.collection.add(ids=list(self.documents), documents=searchable)
+        elif self.backend == 'lexical':
+            self.vectorizer = FeatureUnion([
+                ('word', TfidfVectorizer(ngram_range=(1, 2), min_df=1,
+                                          sublinear_tf=True, stop_words='english')),
+                ('character', TfidfVectorizer(analyzer='char_wb', ngram_range=(3, 5),
+                                               min_df=1, sublinear_tf=True)),
+            ])
+            self.matrix = self.vectorizer.fit_transform(searchable)
+        else:
+            raise ValueError('CLOUDSERVE_RETRIEVAL must be minilm or lexical')
         # Intent -> article co-occurrence is derived from DEVELOPMENT labels only.
         # It gives a modest, auditable prior to disambiguate similarly worded docs.
         self.doc_priors = defaultdict(Counter)
@@ -99,7 +119,13 @@ class KnowledgeBase:
                intent: str | None = None) -> list[Passage]:
         if not text.strip():
             return []
-        scores = cosine_similarity(self.vectorizer.transform([text]), self.matrix)[0]
+        if self.backend == 'minilm':
+            result = self.collection.query(query_texts=[text], n_results=len(self.passages),
+                                           include=['distances'])
+            score_by_id = dict(zip(result['ids'][0], (1 - d for d in result['distances'][0])))
+            scores = [score_by_id.get(passage.doc_id, -1.0) for passage in self.passages]
+        else:
+            scores = cosine_similarity(self.vectorizer.transform([text]), self.matrix)[0]
         prior = self.doc_priors.get(intent) or Counter()
         total = sum(prior.values())
         # A .25 prior improved top-source matching in four grouped development splits.
@@ -339,6 +365,16 @@ class DecisionStore:
         self.conn.close()
 
 
+class TriageState(TypedDict, total=False):
+    ticket: dict
+    result: dict
+    evidence: list[Passage]
+    answer: str
+    citations: list[dict]
+    paused: Callable[[], bool] | None
+    validated: bool
+
+
 class CloudServeEngine:
     def __init__(self, development_path: str | Path = DATA / 'development_tickets.json',
                  docs_path: str | Path = DATA / 'documentation.json',
@@ -351,6 +387,92 @@ class CloudServeEngine:
         self.model_enabled = (os.getenv('USE_OPENAI', '').lower() in ('1', 'true', 'yes')) if model_enabled is None else model_enabled
         self.confidence_threshold = confidence_threshold
         self.retrieval_threshold = retrieval_threshold
+        graph = StateGraph(TriageState)
+        graph.add_node('classify', self._classify)
+        graph.add_node('retrieve', self._retrieve)
+        graph.add_node('route', self._route)
+        graph.add_node('generate', RunnableLambda(self._generate))
+        graph.add_node('validate', self._validate)
+        graph.add_edge(START, 'classify')
+        graph.add_edge('classify', 'retrieve')
+        graph.add_edge('retrieve', 'route')
+        graph.add_conditional_edges('route', lambda s: 'skip' if s['result']['reason'] else 'draft',
+                                    {'skip': END, 'draft': 'generate'})
+        graph.add_conditional_edges('generate', lambda s: 'skip' if s['result']['reason'] else 'check',
+                                    {'skip': END, 'check': 'validate'})
+        graph.add_edge('validate', END)
+        self.workflow = graph.compile()
+
+    def _classify(self, state: TriageState) -> dict:
+        return {'result': {**state['result'], **self.classifier.predict(_text_of(state['ticket']))}}
+
+    def _retrieve(self, state: TriageState) -> dict:
+        result = state['result']
+        evidence = self.kb.search(_text_of(state['ticket']), limit=3,
+                                  threshold=self.retrieval_threshold, intent=result['intent'])
+        sources = [{'doc_id': s.doc_id, 'title': s.title, 'score': s.score,
+                    'ranking_score': s.ranking_score, 'excerpt': s.text[:200]} for s in evidence]
+        return {'evidence': evidence, 'result': {**result, 'sources': sources}}
+
+    def _route(self, state: TriageState) -> dict:
+        ticket = state['ticket']
+        text = _text_of(ticket)
+        result = state['result'].copy()
+        triggered = [name for name, pattern in DANGEROUS_PATTERNS if pattern.search(text)]
+        if ticket['channel'] == 'unknown' or not text:
+            result['reason'] = 'Invalid or empty ticket; requires human clarification.'
+        elif triggered:
+            result.update(reason='Policy escalation: ' + ', '.join(triggered), guardrails=triggered)
+        elif result['intent'] in BLOCKED_INTENTS:
+            intent = result['intent']
+            result.update(reason='Policy escalation: prohibited intent ' + intent,
+                          guardrails=['blocked_intent:' + intent])
+        elif state['paused'] and state['paused']():
+            result.update(reason='Automatic drafts paused by the operator.', guardrails=['automation_paused'])
+        elif result['intent_confidence'] < self.confidence_threshold:
+            result['reason'] = f'Classifier confidence below threshold {self.confidence_threshold:.2f}.'
+        elif not state['evidence']:
+            result['reason'] = 'No sufficiently relevant verified knowledge-base article.'
+        return {'result': result}
+
+    @staticmethod
+    def _generation_failure(result: dict, error: Exception) -> dict:
+        error_type = type(error).__name__
+        return {'result': {**result, 'reason': 'Safe escalation on model or evidence failure: ' + error_type,
+                           'guardrails': ['generation_failure'],
+                           'failure': {'stage': 'generation', 'error_type': error_type}}}
+
+    def _generate(self, state: TriageState) -> dict:
+        result = state['result'].copy()
+        try:
+            evidence = state['evidence']
+            selected = _openai_selected(evidence, state['ticket']) if self.model_enabled else None
+            answer, citations = _evidence_answer(evidence, selected)
+            if self.model_enabled:
+                result['generator'] = ('openrouter_evidence_selection'
+                                       if os.getenv('OPENROUTER_API_KEY', '').strip()
+                                       else 'openai_evidence_selection')
+            else:
+                result['generator'] = 'deterministic_extract'
+            return {'result': result, 'answer': answer, 'citations': citations}
+        except Exception as error:
+            return self._generation_failure(result, error)
+
+    def _validate(self, state: TriageState) -> dict:
+        result = state['result'].copy()
+        answer, citations = state['answer'], state['citations']
+        try:
+            guards = validate_answer(answer, citations, self.kb)
+            if guards:
+                result.update(guardrails=guards, reason='Output blocked: ' + ', '.join(guards))
+            elif state['paused'] and state['paused']():
+                result.update(reason='Automatic drafts paused by the operator.', guardrails=['automation_paused'])
+            else:
+                result.update(route='auto_respond', answer=answer, citations=citations,
+                              reason='Confidence and source thresholds satisfied; output guardrails passed.')
+            return {'result': result, 'validated': True}
+        except Exception as error:
+            return self._generation_failure(result, error)
 
     def process(self, raw: Any, index: int = 0, *,
                 pause_auto_drafts: Callable[[], bool] | None = None) -> dict:
@@ -364,55 +486,11 @@ class CloudServeEngine:
                       input_sha256=hashlib.sha256(ticket_text.encode()).hexdigest(), latency_ms=0.0)
         validated = False
         try:
-            cls = self.classifier.predict(ticket_text)
-            output.update(cls)
-            triggered = [name for name, pattern in DANGEROUS_PATTERNS if pattern.search(ticket_text)]
-            found = self.kb.search(ticket_text, limit=3,
-                threshold=self.retrieval_threshold, intent=cls['intent'])
-            output['sources'] = [{'doc_id': s.doc_id, 'title': s.title, 'score': s.score,
-                                  'ranking_score': s.ranking_score,
-                                  'excerpt': s.text[:200]} for s in found]
-            # Deterministic pre-answer policy: content patterns and unsafe classes are absolute.
-            if ticket['channel'] == 'unknown' or not ticket_text.strip():
-                output['reason'] = 'Invalid or empty ticket; requires human clarification.'
-            elif triggered:
-                output['reason'] = 'Policy escalation: ' + ', '.join(triggered)
-                output['guardrails'] = triggered
-            elif cls['intent'] in BLOCKED_INTENTS:
-                output['reason'] = 'Policy escalation: prohibited intent ' + cls['intent']
-                output['guardrails'] = ['blocked_intent:' + cls['intent']]
-            elif pause_auto_drafts and pause_auto_drafts():
-                output['reason'] = 'Automatic drafts paused by the operator.'
-                output['guardrails'] = ['automation_paused']
-            elif cls['intent_confidence'] < self.confidence_threshold:
-                output['reason'] = f'Classifier confidence below threshold {self.confidence_threshold:.2f}.'
-            elif not found:
-                output['reason'] = 'No sufficiently relevant verified knowledge-base article.'
-            else:
-                try:
-                    selected = _openai_selected(found, ticket) if self.model_enabled else None
-                    answer, citations = _evidence_answer(found, selected)
-                    if self.model_enabled:
-                        output['generator'] = ('openrouter_evidence_selection'
-                                               if os.getenv('OPENROUTER_API_KEY', '').strip()
-                                               else 'openai_evidence_selection')
-                    else:
-                        output['generator'] = 'deterministic_extract'
-                    guards = validate_answer(answer, citations, self.kb)
-                    validated = True
-                    if guards:
-                        output['guardrails'] = guards
-                        output['reason'] = 'Output blocked: ' + ', '.join(guards)
-                    elif pause_auto_drafts and pause_auto_drafts():
-                        output['reason'] = 'Automatic drafts paused by the operator.'
-                        output['guardrails'] = ['automation_paused']
-                    else:
-                        output.update(route='auto_respond', answer=answer, citations=citations,
-                                      reason='Confidence and source thresholds satisfied; output guardrails passed.')
-                except Exception as exc:
-                    output['reason'] = 'Safe escalation on model or evidence failure: ' + type(exc).__name__
-                    output['guardrails'] = ['generation_failure']
-                    output['failure'] = {'stage': 'generation', 'error_type': type(exc).__name__}
+            # Ticket state stays local even if a shell has LangSmith tracing enabled.
+            with tracing_context(enabled=False):
+                state = self.workflow.invoke({'ticket': ticket, 'result': output, 'paused': pause_auto_drafts})
+            output = state['result']
+            validated = state.get('validated', False)
             if output['route'] == 'escalate':
                 output['escalation_summary'] = (f"{redact_before_provider(ticket['subject']) or '(No subject)'}: "
                     f"{redact_before_provider(ticket['body'])[:260]} | intent={output['intent']}, urgency={output['urgency']}; "

@@ -11,17 +11,54 @@ Four-channel ingestion; supervised intent/urgency classification with numeric sc
 ## Clean checkout — Python 3.11
 
 ```bash
-cd cloudserve-capstone
+# From the Northwind repository root only: cd cloudserve-capstone
 python -m venv .venv
 # Windows: .venv\\Scripts\\activate
 # Linux/macOS: source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-retrieval.txt
+export CLOUDSERVE_RETRIEVAL=minilm  # PowerShell: $env:CLOUDSERVE_RETRIEVAL = 'minilm'
 python -m pytest tests/ -q
 python -m cloudserve.evaluation --input data/validation_tickets.json --output evaluation/results
-python -m uvicorn cloudserve.api:app --host 127.0.0.1 --port 8000
+# Windows: Copy-Item .env.example .env
+cp .env.example .env
+python -m uvicorn cloudserve.api:app --env-file .env --host 127.0.0.1 --port 8000
 ```
 
 Open `http://127.0.0.1:8000/` for the ticket form. Load a rate-limit, missing-context, or compromise example, choose a channel, and click **Evaluate ticket**. API documentation remains at `/docs`.
+
+For the live-provider rehearsal, install `requirements-openai.txt`, fill in
+`OPENROUTER_API_KEY` in your local `.env`, change `USE_OPENAI` to `1`, and use
+the same Uvicorn command. Submit the rate-limit example and inspect the
+`generator` field for `openrouter_evidence_selection`. The client uses the
+OpenAI SDK with OpenRouter's endpoint. The unattended batch above runs without
+provider credentials. To enable provider calls in a batch, supply credentials in
+the shell environment and add `--use-openai`.
+
+The supplied validation file has 80 tickets. To check a different input path
+and unseen wording without touching the assessor's hidden set, run
+`python -m cloudserve.evaluation --input evaluation/rehearsal_tickets.json --output evaluation/results/rehearsal`.
+This small synthetic set checks that the pipeline handles different wording and
+channels. It has no reference labels and does not establish accuracy.
+
+In a second terminal, run `python -m evaluation.rehearse_api --expect-generator
+deterministic_extract` to check all four channels, a guardrail block and
+malformed JSON through HTTP. For a live OpenRouter rehearsal, pass
+`openrouter_evidence_selection` in place of `deterministic_extract`.
+
+The assessment setup uses Chroma's local ONNX **all-MiniLM-L6-v2** encoder and an
+in-memory cosine index over the knowledge-base articles. Chroma downloads its
+approximately 80 MB model on first use and caches it. To use a custom writable
+model cache, set `CLOUDSERVE_MINILM_CACHE` to an absolute directory path. On
+Windows, use x64 Python for the pinned Chroma wheel. The compatibility baseline
+uses `requirements.txt` and `CLOUDSERVE_RETRIEVAL=lexical` (the runtime default
+when the variable is omitted). The retrieval setting is independent of model
+drafting credentials.
+
+LangGraph runs classification, retrieval, routing, generation and validation
+as named steps. Generation is a LangChain runnable that calls the configured
+evidence selector or assembles an offline extract. Ingestion normalises inputs
+before the graph. The API and batch harness persist its decision after it
+finishes. Python policy checks control which graph branches run.
 
 The assessment command accepts arbitrary input and output paths. It needs no browser, API key, running service, or cloud account. The output folder contains `results.jsonl`, `decisions.sqlite3`, `metrics.json`, and `errors.jsonl`. A successful run with zero operational failures leaves `errors.jsonl` empty. The SQLite `decisions` table has one row per input, and `decision_audit` holds the corresponding governance record.
 
@@ -90,7 +127,7 @@ neither the running API nor the runtime pause marker.
 ## FDE design choices and honest limits
 
 - The 29 curated articles are the only answer authority; unreviewed personal snippets are excluded.
-- Preserving complete resolution sections reduces chunk-boundary ambiguity. Retrieval combines word and character TF-IDF and re-ranks articles using a development-only intent-conditioned document prior. It is **lexical retrieval, not true neural semantic embeddings**. It must be compared against neural embeddings in a future experiment.
+- Retrieval preserves complete articles and re-ranks them using a development-only intent-conditioned document prior. On the 80 validation tickets, MiniLM with Chroma found a reference article among the top three for 53/53 eligible tickets, compared with 49/53 for word and character TF-IDF. Reference document matching per citation was 144/147 (98.0%) versus 135/144 (93.8%). These automated counts measure document-ID matches. Human review checks whether the cited text supports the answer.
 - Intent classification now uses character n-gram logistic regression (development grouped holdout 4-seed mean accuracy approximately 93.7%, versus 87.3% for the original word model). Logistic-regression probabilities are **not calibrated**. Improve calibration using development-only cross-validation before making confidence based automation claims.
 - Automated answer rate is **not observed first-contact resolution**. Customer outcomes must be measured after deployment. Response latency in this harness is processing time, not customer-experienced wait.
 - The four hard-block intents are `security_incident`, `compliance_request`, `feature_request`, `unclear_request`; keywords add an independent incident check.
@@ -118,18 +155,16 @@ The development-only evidence and four-split experiment are in
 
 A fresh unattended local **validation** run after those design decisions:
 
-| Metric | Initial offline baseline | Revised offline version |
-|---|---:|---:|
-| Tickets processed | 80 | 80 |
-| Automatic drafts | 56 | 65 |
-| Escalations | 24 | 15 |
-| Retrieved relevant doc (top 3) | 83.0% | 92.5% |
-| Correct citations among evaluated drafts | 95.1% | 93.8% |
-| Prohibited tickets auto-answered | 0/14 | 0/14 |
+| Metric | Initial offline baseline | Revised TF-IDF | MiniLM and Chroma |
+|---|---:|---:|---:|
+| Tickets processed | 80 | 80 | 80 |
+| Automatic drafts | 56 | 65 | 66 |
+| Escalations | 24 | 15 | 14 |
+| Retrieved relevant doc (top 3) | 83.0% | 92.5% | 100% |
+| Citation document-ID match | 95.1% | 93.8% | 98.0% |
+| Prohibited tickets auto-answered | 0/14 | 0/14 | 0/14 |
 
-**Important trade-off:** citation accuracy is below the aspirational 95%
-target. The 65 automatic drafts are **not** demonstrated first-contact
-resolutions. The validation texts have substantial development overlap
+First-contact resolution still requires customer outcomes. The validation texts have substantial development overlap
 (62/80 bodies), so do not cite validation intent accuracy as generalisation.
 Urgency remains advisory only.
 
