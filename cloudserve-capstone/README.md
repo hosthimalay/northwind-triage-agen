@@ -145,7 +145,15 @@ Urgency remains advisory only.
 Look at `route`, `reason`, `citations`, `guardrails` and `generator`.
 `generator: deterministic_extract` means no OpenAI call occurred.
 
-### Optional OpenAI locally (never commit secrets)
+### Optional model-assisted evidence selection
+
+For OpenRouter, install `requirements-openai.txt`, set
+`OPENROUTER_API_KEY` and `USE_OPENAI=1` in the API process environment,
+and restart Uvicorn. `OPENROUTER_MODEL` defaults to `openrouter/free`.
+Successful OpenRouter drafts report `generator: openrouter_evidence_selection`.
+The batch command remains offline unless you pass `--use-openai`.
+
+For direct OpenAI access, use the configuration below instead.
 
 Install `requirements-openai.txt`, set `OPENAI_API_KEY` in your
 PowerShell **session** and set `USE_OPENAI=1` before restarting the API.

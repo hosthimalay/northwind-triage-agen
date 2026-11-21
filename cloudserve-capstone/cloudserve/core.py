@@ -251,9 +251,19 @@ def _openai_selected(sources: list[Passage], ticket: dict) -> list[tuple[str, st
     """Optional LLM selects verbatim evidence quotes. It cannot invent final text."""
     from openai import OpenAI
     eligible = [{'doc_id': s.doc_id, 'steps': source_steps(s.text, max_steps=5)} for s in sources]
-    client = OpenAI(api_key=_openai_key(), timeout=8, max_retries=1)
+    router_key = os.getenv('OPENROUTER_API_KEY', '').strip()
+    if router_key:
+        client = OpenAI(api_key=router_key, base_url='https://openrouter.ai/api/v1',
+                        timeout=15, max_retries=1)
+        model = os.getenv('OPENROUTER_MODEL', 'openrouter/free')
+    else:
+        key = _openai_key()
+        if key.startswith('sk-or-v1-'):
+            raise RuntimeError('Set OPENROUTER_API_KEY for an OpenRouter credential')
+        client = OpenAI(api_key=key, timeout=8, max_retries=1)
+        model = os.getenv('OPENAI_MODEL', 'gpt-4.1-mini')
     res = client.chat.completions.create(
-        model=os.getenv('OPENAI_MODEL', 'gpt-4.1-mini'), temperature=0,
+        model=model, temperature=0,
         response_format={'type': 'json_object'},
         messages=[
             {'role': 'system', 'content': ('You select evidence only. Return JSON with key selected, '
@@ -384,7 +394,9 @@ class CloudServeEngine:
                         # No key or provider timeout must fail closed; no fabricated answer.
                         selected = _openai_selected(found, ticket)
                         answer, citations = _evidence_answer(found, selected)
-                        output['generator'] = 'openai_evidence_selection'
+                        output['generator'] = ('openrouter_evidence_selection'
+                                               if os.getenv('OPENROUTER_API_KEY', '').strip()
+                                               else 'openai_evidence_selection')
                     else:
                         answer, citations = _evidence_answer(found)
                         output['generator'] = 'deterministic_extract'
